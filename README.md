@@ -1,6 +1,7 @@
 # Checkpoint 4 - Integraciones Avanzadas
 
 **Alumno:** Matías Cena
+
 **Archivo:** `checkpoint4_matias_cena.json`
 
 Workflow de n8n que recibe un email, lo guarda como contacto en HubSpot, prepara una respuesta con IA como borrador en Gmail y avisa al equipo por Slack.
