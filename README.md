@@ -9,7 +9,7 @@ Evolución del workflow de Triage & Delegate (Módulo 3). Ahora, además del cha
 
 > Reemplazar esta línea por la captura de *Credentials* en n8n con las 3 conexiones activas.
 
-![Credentials](./credentials.png)
+![Credentials]
 
 | Servicio | Tipo | Scopes (mínimo privilegio) |
 |---|---|---|
