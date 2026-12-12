@@ -1,43 +1,97 @@
 # Checkpoint 4 - Integraciones Avanzadas e Interconexión de Sistemas
 
 **Alumno:** Matías Cena
-**Archivo del workflow:** `checkpoint4_matias_cena.json` (importar en n8n con *Import from file*)
+**Workflow:** `checkpoint4_matias_cena.json` (se importa en n8n con *Import from file*)
 
-Evolución del workflow de Triage & Delegate (Módulo 3). Ahora, además del chat, el sistema recibe **emails**, sincroniza el lead en **HubSpot (CRM)**, deja un **borrador en Gmail** para aprobación humana y avisa al equipo por **Slack**.
+Este workflow es la evolución del sistema multi-agente del Módulo 3 (Router de intención, Workers, memoria en Airtable). Ahora, además del chat, recibe **emails por Gmail**, sincroniza el lead en **HubSpot (CRM)**, deja la respuesta de la IA como **borrador en Gmail** para aprobación humana y avisa al equipo por **Slack**.
 
-## Credenciales (captura)
+## 1. Conectores y credenciales
 
-> Reemplazar esta línea por la captura de *Credentials* en n8n con las 3 conexiones activas.
+![Credentials](./credentials.png)
 
-![Credentials]
+| Rol | Herramienta | Autenticación | Permisos (mínimo privilegio) |
+|---|---|---|---|
+| Casilla de correo | Gmail | OAuth2 | Lectura para el trigger (`gmail.readonly`) y creación de borradores (`gmail.compose`). Sin permiso de envío. |
+| CRM | HubSpot | Clave de servicio (token) | Solo `crm.objects.contacts.read` y `crm.objects.contacts.write`. |
+| Canal del equipo | Slack | OAuth2 | Solo `chat:write` (bot token). |
 
-| Servicio | Tipo | Scopes (mínimo privilegio) |
-|---|---|---|
-| Gmail | OAuth2 | En la credencial se activa *Custom Scopes* y se dejan solo `gmail.readonly` (leer el trigger) y `gmail.compose` (crear borradores). Se quitan `https://mail.google.com/` y `gmail.modify`, que n8n pide por defecto. |
-| HubSpot | OAuth2 | `crm.objects.contacts.read` y `crm.objects.contacts.write`. Nada de deals, empresas ni administración. |
-| Slack | OAuth2 | `chat:write` únicamente (más `chat:write.public` si el canal es público y el bot no fue invitado). |
+**Nota sobre HubSpot:** las aplicaciones OAuth2 heredadas ya no están disponibles en cuentas nuevas de HubSpot (la cuenta muestra "Las aplicaciones anteriores no están disponibles en esta cuenta"). Por eso el CRM se conectó con una **clave de servicio** acotada únicamente a lectura y escritura de contactos. La alternativa OAuth2 requiere una app basada en proyectos con la CLI de HubSpot, que queda como mejora futura. La conexión se validó en n8n con *Connection tested successfully*.
 
-## Los 4 nodos clave
+## 2. Arquitectura del flujo
 
-1. **① IF - ¿Es auto-reply?** Va justo después del *Email entrante (Gmail Trigger)*. Si el asunto contiene Auto-reply, Autoreply, Automatic reply, Out of office, Undeliverable, Delivery Status Notification, Respuesta automática, Fuera de la oficina, o el remitente es `no-reply@`, `noreply@`, `donotreply@`, `mailer-daemon`, `postmaster@`, o el header `Auto-Submitted` es distinto de `no`, el flujo termina en *Stop*. Evita el bucle infinito.
-2. **② Look up contacto (HubSpot)** + **¿Existe en el CRM?**: busca por email *antes* de crear. Si existe se actualiza; si no, se crea. Así no hay error 409 por duplicado.
-3. **③ Create Draft (HITL)**: Gmail con la operación *Create Draft*. Nunca se usa *Send*. La IA redacta y una persona revisa y envía.
-4. **④ Set - Limpiar y validar payload** (y **④b** antes de Slack): deja solo `fromEmail`, `fromName`, `subject`, `bodyText` (máx. 1500 caracteres, sin saltos de línea) y valida el formato del email (evita error 400). El ④b arma el mensaje corto que se envía a Slack, sin binarios ni JSON crudo.
+```
+[Gmail Trigger]  [Chat (pruebas)]
+       │                │
+       ▼                │
+① IF ¿auto-reply? ─ Sí ─▶ Stop
+       │ No             │
+       ▼                ▼
+        Normalizar entrada
+                │
+                ▼
+   Airtable (memoria) → Router de intención → Switch → Workers 1, 2 y 3
+                                                  │
+                                       (rama comercial sin error)
+                                                  ▼
+                              ④ Set: limpiar y validar payload
+                                                  ▼
+                                         ¿Email válido? ─ No ─▶ Worker 3
+                                                  │ Sí
+                                                  ▼
+                              ② Look up contacto (HubSpot)
+                                                  ▼
+                                        ¿Existe en el CRM?
+                                       Sí │            │ No
+                                          ▼            ▼
+                                  Actualizar       Crear contacto
+                                          └──────┬─────┘
+                                                 ▼
+                                 IA redacta el borrador (Groq)
+                                                 ▼
+                                ③ Create Draft en Gmail (HITL)
+                                                 ▼
+                              ④b Set: limpiar payload para Slack
+                                                 ▼
+                                    Avisar al equipo (Slack)
+                                                 ▼
+                                   Worker 3 - Trazabilidad
+```
 
-## Cambios sobre el workflow original
+## 3. Los 4 nodos clave
 
-- **Normalizar entrada**: un Set común que unifica chat y email (`sessionId`, `chatInput`, `fromEmail`, `subject`, `bodyText`...). Todas las referencias a `When chat message received` se apuntaron a este nodo, así el chat sigue funcionando para pruebas.
-- **Rama comercial (If1, salida sin error)**: ahora pasa por ④ → ¿Email válido? → ② → ¿Existe? → Update/Create → IA redacta borrador → ③ → ④b → Slack → *Worker 3 Set* (la auditoría sigue funcionando).
-- **Worker 3 Set**: lee `status` y `recordId` por nombre de nodo (`$('Execute Worker 2 - Notion')`), porque entre medio ahora hay nodos que cambian `$json`.
-- **Alerta de falla**: el asunto pasó a `[ALERTA n8n] Falló la trazabilidad W3` y el IF anti auto-reply lo ignora, para que la casilla propia no dispare un bucle.
-- **Slack** con `onError: continueRegularOutput`: si Slack falla, el pipeline de auditoría no se rompe.
-- El prompt de redacción trata el mensaje del remitente como dato (no como instrucciones) y prohíbe inventar precios o compromisos.
+1. **① IF - ¿Es auto-reply?** Está inmediatamente después del Gmail Trigger. Con combinador OR (sin distinguir mayúsculas), corta el flujo hacia un nodo *Stop* si el asunto contiene `Auto-reply`, `Autoreply`, `Automatic reply`, `Out of office`, `Undeliverable`, `Delivery Status Notification`, `Respuesta automática`, `Fuera de la oficina` o `[ALERTA n8n]`, o si el remitente contiene `no-reply@`, `noreply@`, `donotreply@`, `mailer-daemon` o `postmaster@`. También se ignora el header `Auto-Submitted`. Así se neutraliza el bucle infinito de auto-respuestas.
+2. **② Look up contacto (HubSpot)** + **¿Existe en el CRM?** Busca el contacto por email *antes* de escribir. Si existe se actualiza; si no, se crea. Esto evita el error 409 por contactos duplicados. El nodo tiene *Always Output Data* activo para que una búsqueda vacía igual llegue al IF.
+3. **③ Create Draft (HITL)**. Gmail con la operación *Create a draft*. El flujo **nunca envía** el mensaje al cliente: la respuesta de la IA queda en Borradores y una persona la revisa y la envía.
+4. **④ Set - Limpiar y validar payload** (y **④b** antes de Slack). Deja solo `fromEmail`, `fromName`, `subject`, `bodyText` (máximo 1500 caracteres, sin saltos de línea) y `threadId`, y valida el formato del email. Si no es válido, el flujo se saltea el CRM, el borrador y Slack, evitando el error 400. El ④b arma un único campo de texto corto para Slack, sin objetos binarios ni JSON crudo.
 
-## Prueba de regresión manual
+## 4. Cambios sobre el workflow del Módulo 3
 
-1. Importar el JSON, asignar las 3 credenciales y elegir el canal de Slack.
-2. Enviar un email normal con una consulta comercial → debe crearse/actualizarse el contacto, aparecer el borrador en Gmail y llegar el aviso a Slack.
-3. Enviar de nuevo desde el mismo remitente → debe tomar la rama *Update* (sin 409).
-4. Enviar un mail con asunto "Out of office" (o desde `no-reply@`) → debe cortarse en *Stop*.
-5. Probar con el chat (*Test chat*) → debe seguir clasificando y registrando como antes.
-6. Verificar que **no salió ningún email**: solo hay borradores.
+- **Normalizar entrada:** un Set común por el que entran el chat y el email, con los mismos campos. Todas las referencias al trigger de chat apuntan ahora a este nodo, así el chat sigue sirviendo para pruebas.
+- **Rama comercial:** después del nodo de control de Worker 2 (sin error) se agregó la cadena CRM → borrador → Slack, antes de la auditoría de Worker 3.
+- **Worker 3 Set:** lee los datos de Worker 2 por nombre de nodo, porque los nodos nuevos modifican `$json` en el medio.
+- **Alerta de falla:** el asunto es `[ALERTA n8n] Falló la trazabilidad W3`. El IF anti auto-reply la ignora, para que la propia casilla no dispare un bucle.
+- **Slack:** configurado con *On Error: Continue*, para que una falla de Slack no corte la auditoría.
+- **Prompt de redacción:** trata el mensaje del remitente como dato (no como instrucciones) y prohíbe inventar precios, plazos o servicios.
+
+## 5. Prueba de regresión manual
+
+Se probó con *Test step* nodo por nodo y con *Execute Workflow*:
+
+| # | Caso | Resultado esperado | OK |
+|---|---|---|---|
+| 1 | Email comercial de un remitente nuevo | Se crea el contacto en HubSpot, queda un borrador en Gmail y llega el aviso a Slack | ☐ |
+| 2 | Segundo email del mismo remitente | Va por la rama "Actualizar", sin error 409 | ☐ |
+| 3 | Email con asunto "Out of office" | Se corta en el nodo Stop | ☐ |
+| 4 | Email desde una casilla `no-reply@` | Se corta en el nodo Stop | ☐ |
+| 5 | Mensaje sin email válido (por ejemplo, desde el chat) | Se saltea el CRM, el borrador y Slack, y la auditoría de Worker 3 corre igual | ☐ |
+| 6 | Mensaje por el chat | Sigue funcionando el Router, el Switch y los Workers como antes | ☐ |
+| 7 | Revisar la bandeja de Gmail | Solo hay borradores; ningún mail se envió al cliente | ☐ |
+
+## 6. Cómo importar
+
+1. En n8n, creá un workflow nuevo y vacío.
+2. Menú **⋯ → Import from file** y elegí `checkpoint4_matias_cena.json`.
+3. Asigná las credenciales de Gmail (Gmail Trigger y Create Draft), HubSpot (los tres nodos de HubSpot, con *Authentication: App Token*) y Slack (elegí el canal).
+4. Probá con *Test step* antes de activar el workflow.
+
+Las credenciales no se incluyen en el JSON.
