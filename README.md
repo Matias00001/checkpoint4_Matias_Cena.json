@@ -7,8 +7,6 @@ Workflow de n8n que recibe un email, lo guarda como contacto en HubSpot, prepara
 
 ## Credenciales
 
-![Credentials]
-
 - **Gmail** (casilla de correo): OAuth2.
 - **HubSpot** (CRM): clave de servicio con permisos solo de contactos (`crm.objects.contacts.read` y `crm.objects.contacts.write`). Se usó clave de servicio porque las apps OAuth2 ya no están disponibles en cuentas nuevas de HubSpot.
 - **Slack** (canal del equipo): OAuth2, solo permiso `chat:write`.
