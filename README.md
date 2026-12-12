@@ -15,7 +15,7 @@ Workflow de n8n que recibe un email, lo guarda como contacto en HubSpot, prepara
 ## Qué hace el workflow
 
 1. **Gmail Trigger:** recibe el email.
-2. **IF anti auto-reply:** si el asunto dice Auto-reply, Out of office o Undeliverable, o el remitente es `no-reply@`, corta el flujo. Evita el bucle infinito.
+2. **IF anti auto-reply:** si el asunto dice Auto-reply, o el remitente es `no-reply@`, corta el flujo. Evita el bucle infinito.
 3. **Set de limpieza:** deja solo remitente, asunto y texto, y revisa que el email sea válido.
 4. **Look up en HubSpot:** busca si el contacto ya existe. Si existe lo actualiza y si no lo crea (evita duplicados y el error 409).
 5. **IA:** redacta la respuesta.
